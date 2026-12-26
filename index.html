@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Send to Phone</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#17191c;--mute:#6b7280;--line:#dfe2e7;--accent:#2563eb}
+@media(prefers-color-scheme:dark){:root{--bg:#111316;--card:#1a1d22;--fg:#eceef1;--mute:#9aa1ab;--line:#30353d;--accent:#5b8cff}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:560px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:22px;margin:0 0 4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:14px}
+.mute{color:var(--mute);font-size:14px}
+#qr{display:block;background:#fff;padding:12px;border-radius:10px;margin:10px auto;width:240px;height:240px}
+#drop{border:2px dashed var(--line);border-radius:14px;padding:34px 12px;text-align:center;cursor:pointer;margin-top:14px;background:var(--card)}
+#drop.over{border-color:var(--accent)}
+button,a.btn{font:inherit;border:0;border-radius:9px;padding:8px 14px;background:var(--accent);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
+button.plain{background:transparent;color:var(--accent);padding:6px 0}
+.name{overflow-wrap:anywhere}
+progress{width:100%;height:8px;accent-color:var(--accent)}
+img.pre,video.pre{max-width:100%;max-height:260px;border-radius:8px;display:block;margin:8px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Send to Phone</h1>
+<div id="status" class="mute" role="status">Starting…</div>
+
+<section id="pc" hidden>
+  <div id="pair" class="card">
+    <b>Scan this with your phone camera</b>
+    <img id="qr" alt="QR code that links your phone">
+    <div class="mute">Do it once, then bookmark the page on your phone.</div>
+    <button class="plain" id="copy">Copy phone link</button>
+  </div>
+  <div id="drop" tabindex="0" role="button"><b>Drop files here</b><div class="mute">or click to choose, or paste a picture (Ctrl+V)</div></div>
+  <input id="pick" type="file" multiple hidden>
+  <button class="plain" id="reset">Unlink phone and make a new code</button>
+</section>
+
+<section id="phone" hidden>
+  <div class="card mute">Keep this page open and the screen on while files arrive. Then tap <b>Save</b>.</div>
+  <button class="plain" id="retry">Reconnect</button>
+</section>
+
+<div id="list"></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" integrity="sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" integrity="sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k" crossorigin="anonymous"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const CHUNK = 64 * 1024, HIGH = 4 * 1024 * 1024;
+const OPTS = window.PEER_OPTS || {};
+const say = t => $("status").textContent = t;
+const store = {
+  get: k => { try { return localStorage.getItem(k) } catch { return null } },
+  set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }
+};
+const size = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
+const newId = () => "stp-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+
+function row(name, bytes) {
+  const el = document.createElement("div"); el.className = "card";
+  const title = document.createElement("div"); title.className = "name"; title.textContent = name;
+  const info = document.createElement("div"); info.className = "mute";
+  const bar = document.createElement("progress"); bar.max = 1; bar.value = 0;
+  el.append(title, info, bar); $("list").prepend(el);
+  const set = (frac, text) => { bar.value = frac; info.textContent = size(bytes) + " · " + text };
+  set(0, "waiting");
+  return { el, bar, set };
+}
+
+const linked = new URLSearchParams(location.hash.slice(1)).get("from");
+linked ? phone(linked) : pc();
+
+/* ---------- PC: sends ---------- */
+function pc() {
+  $("pc").hidden = false;
+  let id = store.get("stp-id");
+  if (!id) { id = newId(); store.set("stp-id", id) }
+  const link = location.href.split("#")[0] + "#from=" + id;
+  const q = qrcode(0, "M"); q.addData(link); q.make();
+  $("qr").src = q.createDataURL(6, 0);
+  $("qr").dataset.link = link;
+
+  let conn = null, busy = false, waiter = null;
+  const queue = [];
+  const peer = new Peer(id, OPTS);
+  peer.on("open", () => say("Ready. Waiting for your phone…"));
+  peer.on("disconnected", () => setTimeout(() => !peer.destroyed && peer.reconnect(), 2000));
+  peer.on("error", e => say(e.type === "unavailable-id" ? "This page is already open in another tab. Close that one and reload." : "Connection problem: " + e.type));
+  peer.on("connection", c => {
+    c.on("open", () => {
+      if (conn && conn !== c) conn.close();
+      conn = c; say("Phone connected ✓"); $("pair").hidden = true; pump();
+    });
+    c.on("data", d => { const m = JSON.parse(d); if (m.t === "got" && waiter) waiter(true) });
+    c.on("close", () => {
+      if (conn !== c) return;
+      conn = null; say("Phone disconnected. Open the page on your phone again."); $("pair").hidden = false;
+      if (waiter) waiter(false);
+    });
+  });
+
+  async function pump() {
+    if (busy) return;
+    busy = true;
+    while (conn && queue.length) {
+      const item = queue[0];
+      try {
+        if (!await sendOne(conn, item)) throw new Error("lost");
+        item.ui.set(1, "on your phone ✓"); queue.shift();
+      } catch (e) {
+        if (e.name === "NotReadableError" || e.name === "NotFoundError") { item.ui.set(0, "could not read this file"); queue.shift(); continue }
+        item.ui.set(0, "interrupted, will retry");
+        break;
+      }
+    }
+    busy = false;
+    if (conn && conn.open && queue.length) setTimeout(pump, 1000);
+  }
+
+  async function sendOne(c, { file, ui }) {
+    const dc = c.dataChannel;
+    const done = new Promise(r => waiter = r);
+    c.send(JSON.stringify({ t: "start", name: file.name, size: file.size, type: file.type }));
+    for (let at = 0; at < file.size; at += CHUNK) {
+      const buf = await file.slice(at, at + CHUNK).arrayBuffer();
+      while (dc.readyState === "open" && dc.bufferedAmount > HIGH) await new Promise(r => setTimeout(r, 20));
+      if (dc.readyState !== "open") return false;
+      c.send(buf);
+      ui.set(Math.min(1, (at + buf.byteLength) / file.size), "sending " + Math.floor(100 * (at + buf.byteLength) / file.size) + "%");
+    }
+    c.send(JSON.stringify({ t: "end" }));
+    return done;
+  }
+
+  function add(files) {
+    for (const file of files) queue.push({ file, ui: row(file.name, file.size) });
+    pump();
+  }
+  const drop = $("drop"), pick = $("pick");
+  drop.onclick = () => pick.click();
+  drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick.click() } };
+  pick.onchange = () => { add(pick.files); pick.value = "" };
+  addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over") });
+  addEventListener("dragleave", e => { if (!e.relatedTarget) drop.classList.remove("over") });
+  addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); add(e.dataTransfer.files) });
+  addEventListener("paste", e => add(e.clipboardData.files));
+  addEventListener("beforeunload", e => { if (queue.length) e.preventDefault() });
+  $("copy").onclick = () => navigator.clipboard.writeText(link).then(() => $("copy").textContent = "Copied ✓");
+  $("reset").onclick = () => { store.set("stp-id", newId()); location.reload() };
+}
+
+/* ---------- phone: receives ---------- */
+function phone(from) {
+  $("phone").hidden = false;
+  let conn = null, cur = null, timer = null;
+  const peer = new Peer(OPTS);
+  const later = () => { clearTimeout(timer); timer = setTimeout(connect, 3000) };
+
+  function connect() {
+    clearTimeout(timer);
+    if (conn && conn.open) return;
+    if (peer.destroyed) return location.reload();
+    if (peer.disconnected) { peer.reconnect(); return later() }
+    if (!peer.open) return later();
+    say("Looking for your PC…");
+    if (conn) conn.close();
+    const c = conn = peer.connect(from, { reliable: true, serialization: "raw" });
+    c.on("open", () => say("Connected to your PC ✓"));
+    c.on("data", d => receive(c, d));
+    c.on("close", () => {
+      if (conn !== c) return;
+      if (cur) { cur.ui.set(0, "interrupted"); cur = null }
+      say("Lost connection, retrying…"); later();
+    });
+    timer = setTimeout(() => { if (!c.open) connect() }, 12000);
+  }
+  peer.on("open", connect);
+  peer.on("error", e => {
+    say(e.type === "peer-unavailable" ? "Open the page on your PC, retrying…" : "Connection problem: " + e.type + ", retrying…");
+    later();
+  });
+  $("retry").onclick = () => { if (conn) { const old = conn; conn = null; old.close() } connect() };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) connect() });
+
+  function receive(c, d) {
+    if (typeof d === "string") {
+      const m = JSON.parse(d);
+      if (m.t === "start") {
+        if (cur) cur.ui.el.remove();
+        cur = { ...m, parts: [], pending: [], got: 0, ui: row(m.name, m.size) };
+      } else if (m.t === "end" && cur) {
+        if (cur.got !== cur.size) { cur.ui.set(0, "incomplete"); cur = null; return c.close() }
+        finish(cur); cur = null;
+        c.send(JSON.stringify({ t: "got" }));
+      }
+    } else if (cur) {
+      cur.pending.push(d); cur.got += d.byteLength;
+      // fold into Blobs so the browser can move big videos out of memory
+      if (cur.pending.length >= 256) { cur.parts.push(new Blob(cur.pending)); cur.pending = [] }
+      cur.ui.set(cur.got / cur.size, "receiving " + Math.floor(100 * cur.got / cur.size) + "%");
+    }
+  }
+
+  function finish(f) {
+    const blob = new Blob([...f.parts, ...f.pending], { type: f.type || "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    f.ui.set(1, "ready");
+    f.ui.bar.remove();
+    const kind = /^(image|video)\//.exec(f.type);
+    if (kind) {
+      const m = document.createElement(kind[1] === "image" ? "img" : "video");
+      m.className = "pre"; m.src = url; m.controls = true; m.alt = f.name;
+      f.ui.el.append(m);
+    }
+    const a = document.createElement("a");
+    a.className = "btn"; a.href = url; a.download = f.name; a.textContent = "Save";
+    f.ui.el.append(a);
+  }
+}
+</script>
+</body>
+</html>
