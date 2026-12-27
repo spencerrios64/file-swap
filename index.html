@@ -28,6 +28,7 @@
     <input id="other" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
     <button>Connect</button>
   </div>
+  <button type="button" class="plain app" id="scan" hidden>Scan a QR code</button>
   <div id="bad" class="mute" role="alert" hidden>A code has 8 letters and numbers.</div>
 </form>
 
@@ -35,6 +36,11 @@
 <input id="pick" type="file" multiple hidden>
 <button class="plain" id="retry" hidden>Reconnect</button>
 <button class="plain" id="leave" hidden>Use a different code</button>
+
+<div class="card app" hidden>
+  <div class="mute">You stay connected after closing the app, until you press this.</div>
+  <button class="plain" id="quit">Disconnect and quit</button>
+</div>
 
 <div id="list"></div>
 </main>
