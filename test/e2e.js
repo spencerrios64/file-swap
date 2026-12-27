@@ -72,6 +72,23 @@ const lib = f => fs.readFileSync(require.resolve(f));
     await a.waitForTimeout(1500);
     assert.strictEqual(await a.getByText("↓ queued.bin").count(), 1);
 
+    // far away: no QR, just the typed code, with a file chosen before connecting
+    const code = await host.textContent("#code");
+    assert.match(code, /^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+    const far = await open("http://127.0.0.1:8765/");
+    const mine = file("chosen first.bin", 200000);
+    await far.setInputFiles("#pick", mine);
+    await far.fill("#other", "nope");
+    await far.click("#join button");
+    await far.locator("#bad").waitFor();
+    await far.fill("#other", " " + code.toLowerCase().replace("-", " ") + " ");
+    await far.click("#join button");
+    await received(host, mine);
+    await received(far, early);
+    assert(await far.locator("#invite").isHidden());
+    await far.close({ runBeforeUnload: false });
+    await host.getByText("2 devices connected").waitFor({ timeout: 30000 });
+
     await b.close({ runBeforeUnload: false });
     await host.getByText("1 device connected").waitFor({ timeout: 30000 });
     assert.deepStrictEqual(errors, []);
