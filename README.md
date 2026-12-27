@@ -1,8 +1,8 @@
-# Send to Phone
+# File Swap
 
-Move files between devices by scanning a QR code, or from far away by typing a short code. No app, account or cable.
+Send files both ways between devices by scanning a QR code, or from far away by typing a short code. No app, account or cable.
 
-**Open it:** https://spencerrios64.github.io/send-to-phone/
+**Open it:** https://spencerrios64.github.io/file-swap/
 
 ## How to use
 
