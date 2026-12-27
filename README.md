@@ -39,6 +39,21 @@ go to the page with the QR code only.
 The app is three static files (`index.html`, `style.css`, `app.js`). Host them anywhere
 with HTTPS, for example GitHub Pages, at no cost.
 
+## Android app
+
+`android/` wraps the same page in an app that stays connected after you close it. The other
+device needs no app. It needs Android 10 or later.
+
+- Allow notifications and unrestricted battery use when it asks the first time. Without
+  the second, Android cuts the connection when the phone sleeps.
+- The phone stays partly awake while the app is connected, which uses battery. Press
+  **Disconnect** in the notification, or **Disconnect and quit** in the app, when done.
+- Some phone makers close background apps anyway: see [dontkillmyapp.com](https://dontkillmyapp.com).
+
+To build it, open `android/` in Android Studio, or run `gradlew assembleRelease` there with
+JDK 17 or later. The APK lands in `android/app/build/outputs/apk/release/`. If you host the
+page elsewhere, change `SITE` in `Swap.kt` and the link in `AndroidManifest.xml`.
+
 ## Test
 
     npm install

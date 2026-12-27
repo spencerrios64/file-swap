@@ -5,7 +5,18 @@ const $ = id => document.getElementById(id);
 const CHUNK = 64 * 1024, HIGH = 4 * 1024 * 1024;
 const OPTS = window.PEER_OPTS || {};
 const PREVIEW = /^(image\/(png|jpeg|gif|webp|avif|bmp)|video\/(mp4|webm|ogg|quicktime))$/;
-const say = t => $("status").textContent = t;
+const APP = window.FileSwapApp;   // only there inside the Android app (see android/)
+if (APP) {
+  // Closing the app hides the page, and hidden pages get slow timers. Timers in a worker keep their
+  // pace, so transfers and PeerJS's keep-alive (which uses these too) do as well.
+  const clock = new Worker(URL.createObjectURL(new Blob(["onmessage = e => setTimeout(() => postMessage(e.data[0]), e.data[1])"])));
+  const due = new Map();
+  let last = 0;
+  window.setTimeout = (run, ms = 0, ...args) => { due.set(++last, () => run(...args)); clock.postMessage([last, ms]); return last };
+  window.clearTimeout = id => { due.delete(id) };
+  clock.onmessage = e => { const run = due.get(e.data); due.delete(e.data); if (run) run() };
+}
+const say = t => { $("status").textContent = t; if (APP) APP.status(t) };
 const store = {
   get: k => { try { return localStorage.getItem(k) } catch { return null } },
   set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }
@@ -143,9 +154,36 @@ function finish(f) {
     m.className = "pre"; m.src = url; m.controls = true; m.alt = f.name;
     f.ui.el.append(m);
   }
+  if (APP) return f.ui.el.append(appSave(f.name, blob));
   const a = document.createElement("a");
   a.className = "btn"; a.href = url; a.download = f.name; a.textContent = "Save";
   f.ui.el.append(a);
+}
+
+// A WebView cannot download blobs, so the Android app takes the file in pieces.
+function appSave(name, blob) {
+  const b = document.createElement("button");
+  b.textContent = "Save";
+  b.onclick = async () => {
+    b.disabled = true;
+    const id = APP.saveStart(name, blob.type);
+    let ok = id >= 0;
+    try {
+      for (let at = 0; ok && at < blob.size; at += 8 * CHUNK) {
+        const url = await new Promise((yes, no) => {
+          const r = new FileReader();
+          r.onload = () => yes(r.result); r.onerror = () => no(r.error);
+          r.readAsDataURL(blob.slice(at, at + 8 * CHUNK));
+        });
+        ok = APP.saveChunk(id, url.slice(url.indexOf(",") + 1));
+        b.textContent = "Saving " + Math.floor(100 * at / blob.size) + "%";
+      }
+    } catch { ok = false }
+    ok = id >= 0 && APP.saveEnd(id, ok);
+    b.textContent = ok ? "Saved to Downloads ✓" : "Could not save, try again";
+    b.disabled = ok;
+  };
+  return b;
 }
 
 /* ---------- picking files ---------- */
@@ -187,7 +225,7 @@ function host() {
   $("qr").src = q.createDataURL(6, 0);
   $("qr").dataset.link = url;
   $("code").textContent = pretty(code);
-  const copy = (button, text) => $(button).onclick = () => navigator.clipboard.writeText(text).then(() => $(button).textContent = "Copied ✓");
+  const copy = (button, text) => $(button).onclick = () => (APP ? Promise.resolve(APP.copy(text)) : navigator.clipboard.writeText(text)).then(() => $(button).textContent = "Copied ✓");
   copy("copy", url);
   copy("copycode", pretty(code));
   $("reset").onclick = () => { store.set("stp-code", newCode()); location.reload() };
@@ -196,14 +234,22 @@ function host() {
     $("join").hidden = links.size > 0;   // joining someone else would cut off the people connected here
     say(links.size ? links.size + (links.size === 1 ? " device" : " devices") + " connected ✓" : "Ready. Waiting for someone to scan or type your code…");
   };
-  const peer = hosting = new Peer(id, OPTS);
+  let peer;
   const wake = () => { if (!peer.destroyed && peer.disconnected) peer.reconnect() };
-  peer.on("open", count);
-  peer.on("connection", link);
-  peer.on("disconnected", () => setTimeout(wake, 2000));
+  const start = () => {
+    peer = hosting = new Peer(id, OPTS);
+    peer.on("open", count);
+    peer.on("connection", link);
+    peer.on("disconnected", () => setTimeout(wake, 2000));
+    peer.on("error", e => {
+      say(e.type === "unavailable-id" ? "This page is already open in another tab. Close that one. Retrying…" : "Connection problem: " + e.type + ", retrying…");
+      // Failing before the first "open" (say, no signal yet) is final for a Peer, so make a new one.
+      setTimeout(() => { if (hosting && hosting === peer && peer.destroyed) start() }, 5000);
+    });
+  };
+  start();
   // Sharing the code means switching apps, which can put the page to sleep on a phone.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) wake() });
-  peer.on("error", e => say(e.type === "unavailable-id" ? "This page is already open in another tab. Close that one and reload." : "Connection problem: " + e.type));
 }
 
 // Switch to being a guest without reloading, so files already chosen are still sent.
@@ -230,7 +276,7 @@ function guest(from) {
   const peer = new Peer(OPTS);
   const later = () => { clearTimeout(timer); timer = setTimeout(connect, 3000) };
   count = () => {
-    if (links.size) return say("Connected ✓ Keep this page open while files transfer.");
+    if (links.size) return say(APP ? "Connected ✓" : "Connected ✓ Keep this page open while files transfer.");
     say("Lost connection, retrying…"); later();
   };
 
@@ -252,4 +298,18 @@ function guest(from) {
   });
   $("retry").onclick = () => { if (me) { const old = me; me = null; drop(old); old.c.close() } connect() };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) connect() });
+}
+
+/* ---------- Android app ---------- */
+// Called by the app with a scanned or opened link.
+function joinFrom(text) {
+  const code = parseCode(text);
+  if (!code) return say("That QR code is not from File Swap.");
+  if (hosting) { $("other").value = code; $("join").requestSubmit() }
+  else location.hash = "#from=stp-" + code;
+}
+if (APP) {
+  document.querySelectorAll(".app").forEach(el => el.hidden = false);
+  $("scan").onclick = () => APP.scan();
+  $("quit").onclick = () => APP.quit();
 }
