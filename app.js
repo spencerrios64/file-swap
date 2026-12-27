@@ -1,5 +1,5 @@
 "use strict";
-// The page that shows the QR code is the "host". Everyone who scans it is a "guest".
+// The page that shows the QR code is the "host". Everyone who scans it, or types its code, is a "guest".
 // Files travel both ways over WebRTC data channels; no server stores them.
 const $ = id => document.getElementById(id);
 const CHUNK = 64 * 1024, HIGH = 4 * 1024 * 1024;
@@ -11,7 +11,17 @@ const store = {
   set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }
 };
 const size = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
-const newId = () => "stp-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+// Codes are 8 characters (40 random bits) without the look-alikes I, L, O and U.
+const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => ALPHABET[b % 32]).join("");
+const pretty = code => code.slice(0, 4) + "-" + code.slice(4);
+// Accepts a code as people type it, or a whole pasted link. Returns null if it is neither.
+function parseCode(text) {
+  const linked = /#from=(.+)$/.exec(text.trim());
+  const code = (linked ? linked[1].replace(/^stp-/, "") : text)
+    .toUpperCase().replace(/[\s-]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  return code.length === 8 && [...code].every(ch => ALPHABET.includes(ch)) ? code : null;
+}
 
 const links = new Set();   // open connections
 const shared = [];         // files picked on this device
@@ -160,6 +170,7 @@ addEventListener("beforeunload", e => { if ([...links].some(l => l.busy || l.cur
 /* ---------- roles ---------- */
 const joining = new URLSearchParams(location.hash.slice(1)).get("from");
 let count = () => {};
+let hosting = null;
 joining ? guest(joining) : host();
 addEventListener("hashchange", () => location.reload());
 addEventListener("pagehide", () => links.forEach(me => me.c.close()));   // tell the other side we left
@@ -167,25 +178,54 @@ zone.hidden = false;
 
 function host() {
   $("invite").hidden = false;
-  let id = store.get("stp-id");
-  if (!id) { id = newId(); store.set("stp-id", id) }
+  $("join").hidden = false;
+  let code = parseCode(store.get("stp-code") || "");
+  if (!code) { code = newCode(); store.set("stp-code", code) }
+  const id = "stp-" + code;
   const url = location.href.split("#")[0] + "#from=" + id;
   const q = qrcode(0, "M"); q.addData(url); q.make();
   $("qr").src = q.createDataURL(6, 0);
   $("qr").dataset.link = url;
-  $("copy").onclick = () => navigator.clipboard.writeText(url).then(() => $("copy").textContent = "Copied ✓");
-  $("reset").onclick = () => { store.set("stp-id", newId()); location.reload() };
+  $("code").textContent = pretty(code);
+  const copy = (button, text) => $(button).onclick = () => navigator.clipboard.writeText(text).then(() => $(button).textContent = "Copied ✓");
+  copy("copy", url);
+  copy("copycode", pretty(code));
+  $("reset").onclick = () => { store.set("stp-code", newCode()); location.reload() };
 
-  count = () => say(links.size ? links.size + (links.size === 1 ? " device" : " devices") + " connected ✓" : "Ready. Waiting for someone to scan…");
-  const peer = new Peer(id, OPTS);
+  count = () => {
+    $("join").hidden = links.size > 0;   // joining someone else would cut off the people connected here
+    say(links.size ? links.size + (links.size === 1 ? " device" : " devices") + " connected ✓" : "Ready. Waiting for someone to scan or type your code…");
+  };
+  const peer = hosting = new Peer(id, OPTS);
+  const wake = () => { if (!peer.destroyed && peer.disconnected) peer.reconnect() };
   peer.on("open", count);
   peer.on("connection", link);
-  peer.on("disconnected", () => setTimeout(() => !peer.destroyed && peer.reconnect(), 2000));
+  peer.on("disconnected", () => setTimeout(wake, 2000));
+  // Sharing the code means switching apps, which can put the page to sleep on a phone.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) wake() });
   peer.on("error", e => say(e.type === "unavailable-id" ? "This page is already open in another tab. Close that one and reload." : "Connection problem: " + e.type));
 }
 
+// Switch to being a guest without reloading, so files already chosen are still sent.
+$("join").onsubmit = e => {
+  e.preventDefault();
+  const code = parseCode($("other").value);
+  const own = code && "stp-" + code === hosting.id;
+  $("bad").textContent = own ? "That is this page's own code. Type the other person's." : "A code has 8 letters and numbers.";
+  $("bad").hidden = !!code && !own;
+  if (!code || own) return;
+  hosting.destroy(); hosting = null;
+  links.forEach(drop);
+  history.replaceState(null, "", "#from=stp-" + code);
+  guest("stp-" + code);
+};
+
 function guest(from) {
+  $("invite").hidden = true;
+  $("join").hidden = true;
   $("retry").hidden = false;
+  $("leave").hidden = false;
+  $("leave").onclick = () => { history.replaceState(null, "", location.pathname + location.search); location.reload() };
   let me = null, timer = null;
   const peer = new Peer(OPTS);
   const later = () => { clearTimeout(timer); timer = setTimeout(connect, 3000) };
@@ -207,7 +247,7 @@ function guest(from) {
   }
   peer.on("open", connect);
   peer.on("error", e => {
-    say(e.type === "peer-unavailable" ? "The other page isn't open. Retrying…" : "Connection problem: " + e.type + ", retrying…");
+    say(e.type === "peer-unavailable" ? "Can't find that page. Check the code and that the other page is open. Retrying…" : "Connection problem: " + e.type + ", retrying…");
     later();
   });
   $("retry").onclick = () => { if (me) { const old = me; me = null; drop(old); old.c.close() } connect() };
