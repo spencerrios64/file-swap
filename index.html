@@ -14,14 +14,27 @@
 <section id="invite" class="card" hidden>
   <b>Scan to send or receive files</b>
   <img id="qr" alt="QR code that opens a connection to this page">
-  <div class="mute">Anyone with this code or link can connect while this page is open.</div>
+  <div class="mute">Far away? Tell them this code. They open this site and type it in.</div>
+  <div id="code"></div>
+  <div class="mute">Anyone with the QR code, code or link can connect while this page is open.</div>
+  <button class="plain" id="copycode">Copy code</button>
   <button class="plain" id="copy">Copy link</button>
   <button class="plain" id="reset">New code (old one stops working)</button>
 </section>
 
+<form id="join" class="card" hidden>
+  <label for="other"><b>Got a code from someone?</b></label>
+  <div class="row">
+    <input id="other" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    <button>Connect</button>
+  </div>
+  <div id="bad" class="mute" role="alert" hidden>A code has 8 letters and numbers.</div>
+</form>
+
 <div id="drop" tabindex="0" role="button" hidden><b>Send files</b><div class="mute">Tap to choose, drop, or paste a picture</div></div>
 <input id="pick" type="file" multiple hidden>
 <button class="plain" id="retry" hidden>Reconnect</button>
+<button class="plain" id="leave" hidden>Use a different code</button>
 
 <div id="list"></div>
 </main>
