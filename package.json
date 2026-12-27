@@ -1,5 +1,5 @@
 {
-  "name": "send-to-phone",
+  "name": "file-swap",
   "private": true,
   "license": "MIT",
   "scripts": { "test": "node test/e2e.js" },
